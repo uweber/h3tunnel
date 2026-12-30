@@ -20,6 +20,7 @@ const (
 
 type capsule struct {
 	typ http3.CapsuleType
+	request_id uint64
 	address netip.Prefix
 	protocol int
 }
@@ -166,14 +167,14 @@ func parse_ip_capsule(parser *http3.CapsuleParser) (*capsule, error) {
 		addr, err := parse_address(r)
 		if err != nil { return nil, err }
 		log_debug("IP capsule: Assign %d %s", reqid, addr.String())
-		return &capsule{ typ: capsule_type, address: addr }, nil
+		return &capsule{ typ: capsule_type, request_id: reqid, address: addr }, nil
 	case ADDRESS_REQUEST:
 		reqid, err := quicvarint.Read(quicvarint.NewReader(r))
 		if err != nil { return nil, err }
 		addr, err := parse_address(r)
 		if err != nil { return nil, err }
 		log_debug("IP capsule: Request %d %s", reqid, addr.String())
-		return &capsule{ typ: capsule_type, address: addr }, nil
+		return &capsule{ typ: capsule_type, request_id: reqid, address: addr }, nil
 	case ROUTE_ADVERTISEMENT:
 		prefix, proto, err := parse_address_range(r)
 		if err != nil { return nil, err }
@@ -195,10 +196,11 @@ func get_family(addr netip.Addr) (uint8, uint8) {
 	panic("Invalid IP address")
 }
 
-func AssignAddress(w quicvarint.Writer, reqid int, addr netip.Addr) error {
+// reqid must be the ID of the address request, or 0 if the address was not requested
+func AssignAddress(w quicvarint.Writer, reqid uint64, addr netip.Addr) error {
 	family, length := get_family(addr)
 
-	b := quicvarint.Append(nil, uint64(reqid))
+	b := quicvarint.Append(nil, reqid)
 	b = append(b, family)
 	b = append(b, addr.AsSlice()...)
 	b = append(b, length)

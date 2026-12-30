@@ -165,7 +165,7 @@ func setup_tunnel(str *http3.Stream, username string) {
 			}
 
 			var buf bytes.Buffer
-			err := AssignAddress(&buf, 0, *client_ip)
+			err := AssignAddress(&buf, capsule.request_id, *client_ip)
 			if err != nil { panic(err) }
 			str.Write(buf.Bytes())
 
