@@ -11,7 +11,7 @@ import (
 )
 
 // Datagrammer sends and receives IP packets. Implemented by the tun device
-// and by HTTP/3 streams (*http3.Stream and *http3.RequestStream)
+// and by ip_datagrammer for HTTP/3 streams
 type Datagrammer interface {
 	SendDatagram(data []byte) error
 	ReceiveDatagram(ctx context.Context) ([]byte, error)

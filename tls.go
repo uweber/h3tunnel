@@ -15,7 +15,8 @@ const (
 	// Packet size limits of quic-go
 	QUIC_MIN_PACKET_SIZE = 1200
 	QUIC_MAX_PACKET_SIZE = 1452
-	// Upper bound for QUIC header, AEAD tag, DATAGRAM frame header and HTTP datagram stream ID
+	// Upper bound for QUIC header, AEAD tag, DATAGRAM frame header,
+	// HTTP datagram stream ID and RFC 9484 context ID
 	QUIC_OVERHEAD = 48
 )
 

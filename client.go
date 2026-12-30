@@ -116,7 +116,7 @@ func setup_tunnel(str *http3.RequestStream, local Datagrammer, port int) {
 		switch capsule.typ {
 		case ADDRESS_ASSIGN:
 			AddConnection(local, capsule.address.Addr(), "")
-			conn = AddConnection(str, DEFAULT_IP, "")
+			conn = AddConnection(&ip_datagrammer{ str: str }, DEFAULT_IP, "")
 			conn.port = port
 			setup_ip(capsule.address)
 

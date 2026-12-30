@@ -158,7 +158,7 @@ func setup_tunnel(str *http3.Stream, username string) {
 			address_requested = true
 
 			client_ip = ipam_get(capsule.address.Addr())
-			AddConnection(str, *client_ip, username)
+			AddConnection(&ip_datagrammer{ str: str }, *client_ip, username)
 
 			if cfg.benchmark {
 				go benchmark_client(client_ip.String())
