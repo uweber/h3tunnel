@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/quic-go/quic-go/http3"
-	"github.com/quic-go/quic-go/quicvarint"
 )
 
 var BUILD_TYPE = "server"
@@ -47,7 +46,19 @@ func Upgrade(w http.ResponseWriter, r *http.Request) error {
 	if r.Proto != "connect-ip" {
 		return fmt.Errorf("unexpected protocol: %s", r.Proto)
 	}
-	w.Header().Add("capsule-protocol", "?1")
+
+	// IP packets are sent as HTTP datagrams, so the client must support them
+	settingser := w.(http3.Settingser)
+	select {
+	case <-settingser.ReceivedSettings():
+	case <-r.Context().Done():
+		return r.Context().Err()
+	}
+	if !settingser.Settings().EnableDatagrams {
+		return fmt.Errorf("client does not support HTTP datagrams")
+	}
+
+	w.Header().Add(http3.CapsuleProtocolHeader, "?1")
 	w.WriteHeader(http.StatusOK)
 	w.(http.Flusher).Flush()
 	return nil
@@ -98,12 +109,12 @@ func Server(listen string, port int) {
 			return
 		}
 		wg.Add(1)
-		go setup_tunnel(r.Body.(http3.HTTPStreamer).HTTPStream(), w.(http3.Datagrammer), username)
+		go setup_tunnel(w.(http3.HTTPStreamer).HTTPStream(), username)
 	})
 
 	server := http3.Server{
 		Addr: listen,
-		QuicConfig: quic_cfg,
+		QUICConfig: get_quic_config(),
 		EnableDatagrams: true,
 		TLSConfig: generateTLSConfig(true),
 		Handler: handler,
@@ -124,14 +135,17 @@ func Server(listen string, port int) {
 	dev.Close()
 }
 
-func setup_tunnel(str http3.Stream, datagrammer http3.Datagrammer, username string) {
+func setup_tunnel(str *http3.Stream, username string) {
 	defer wg.Done()
+	// the handler took over the stream, so we have to close it
+	defer str.Close()
 	log_info("Setting up VPN tunnel over stream %d for %s", str.StreamID(), username)
 	address_requested := false
 	var client_ip *netip.Addr
 
+	parser := http3.NewCapsuleParser(str)
 	for {
-                capsule, err := parse_ip_capsule(quicvarint.NewReader(str))
+		capsule, err := parse_ip_capsule(parser)
 		if err != nil { break }
 		if capsule == nil { continue }
 
@@ -144,7 +158,7 @@ func setup_tunnel(str http3.Stream, datagrammer http3.Datagrammer, username stri
 			address_requested = true
 
 			client_ip = ipam_get(capsule.address.Addr())
-			AddConnection(datagrammer, *client_ip, username)
+			AddConnection(str, *client_ip, username)
 
 			if cfg.benchmark {
 				go benchmark_client(client_ip.String())

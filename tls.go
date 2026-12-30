@@ -11,9 +11,32 @@ import (
 
 var QUIC_ALPN = []string{"h3"}
 
-var quic_cfg = &quic.Config {
-	EnableDatagrams: true,
-	KeepAlivePeriod: 20 * time.Second,
+const (
+	// Packet size limits of quic-go
+	QUIC_MIN_PACKET_SIZE = 1200
+	QUIC_MAX_PACKET_SIZE = 1452
+	// Upper bound for QUIC header, AEAD tag, DATAGRAM frame header and HTTP datagram stream ID
+	QUIC_OVERHEAD = 48
+)
+
+func get_quic_config() *quic.Config {
+	// Packets which dont fit into the current QUIC packet size cant be sent. Path MTU
+	// discovery only runs while other packets are sent, so if we rely on it a
+	// connection with only full sized packets would stall. Start with a packet size
+	// which fits the tunnel MTU instead.
+	size := cfg.mtu + QUIC_OVERHEAD
+	if size > QUIC_MAX_PACKET_SIZE {
+		log_warn("MTU %d is too large, packets with more than %d bytes might be dropped",
+			cfg.mtu, QUIC_MAX_PACKET_SIZE - QUIC_OVERHEAD)
+		size = QUIC_MAX_PACKET_SIZE
+	}
+	if size < QUIC_MIN_PACKET_SIZE { size = QUIC_MIN_PACKET_SIZE }
+
+	return &quic.Config {
+		EnableDatagrams: true,
+		KeepAlivePeriod: 20 * time.Second,
+		InitialPacketSize: uint16(size),
+	}
 }
 
 func generateTLSConfig(server bool) *tls.Config {

@@ -31,13 +31,13 @@ type tunDev struct {
 	tx_queue chan []byte
 }
 
-func (dev *tunDev) ReceiveMessage(ctx context.Context) ([]byte, error) {
+func (dev *tunDev) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	buf := make([]byte, cfg.mtu)
 	buf_len, err := dev.f.Read(buf)
 	return buf[:buf_len], err
 }
 
-func (dev *tunDev) SendMessage(data []byte) error {
+func (dev *tunDev) SendDatagram(data []byte) error {
 	_, err := dev.f.Write(data)
 	return err
 }

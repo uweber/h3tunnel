@@ -2,12 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
 	"time"
-	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go"
 )
+
+// Datagrammer sends and receives IP packets. Implemented by the tun device
+// and by HTTP/3 streams (*http3.Stream and *http3.RequestStream)
+type Datagrammer interface {
+	SendDatagram(data []byte) error
+	ReceiveDatagram(ctx context.Context) ([]byte, error)
+}
 
 type Connection struct {
 	id int
@@ -22,7 +30,7 @@ type Connection struct {
 	rx_bytes int
 	tx_bytes int
 
-	datagrammer http3.Datagrammer
+	datagrammer Datagrammer
 	tx_queue chan []byte
 }
 var connection_ids int
@@ -62,7 +70,7 @@ func get_connection_id () int {
 	return connection_ids
 }
 
-func AddConnection(datagrammer http3.Datagrammer, addr netip.Addr, user string) *Connection {
+func AddConnection(datagrammer Datagrammer, addr netip.Addr, user string) *Connection {
 	connection_sync.Lock()
 	connection := Connection {
 		id: get_connection_id(),
@@ -106,7 +114,7 @@ func (c *Connection) Receive() {
 	ctx := context.Background()
 
 	for {
-		pkt, err := c.datagrammer.ReceiveMessage(ctx)
+		pkt, err := c.datagrammer.ReceiveDatagram(ctx)
 		if err != nil {
 			log_err("Cant receive packet on connection %d: %s", c.id, err.Error());
 			break
@@ -168,13 +176,26 @@ func (c *Connection) Receive() {
 
 func (c *Connection) Transmit() {
 	defer wg.Done()
+	too_large_logged := false
 
 	for {
 		data, running := <- c.tx_queue
 		if !running {
 			break
 		}
-		err := c.datagrammer.SendMessage(data)
+		err := c.datagrammer.SendDatagram(data)
+
+		// Packet exceeds the current QUIC packet size, see get_quic_config().
+		// Drop the packet without delaying the following ones
+		var too_large *quic.DatagramTooLargeError
+		if errors.As(err, &too_large) {
+			if !too_large_logged {
+				log_warn("Dropping packets exceeding current path MTU on connection %d: len %d, max %d",
+					c.id, len(data), too_large.MaxDatagramPayloadSize)
+				too_large_logged = true
+			}
+			continue
+		}
 
 		if err != nil {
 			log_err("Cant send packet on connection %d with len %d - %s", c.id, len(data), err.Error())

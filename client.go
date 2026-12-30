@@ -3,14 +3,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"strconv"
 	"net"
 	"net/netip"
 	"net/http"
 	"net/url"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
-	"github.com/quic-go/quic-go/quicvarint"
 )
 
 var BUILD_TYPE = "client"
@@ -43,20 +44,23 @@ func main() {
 func Client(hostname string, port int) {
 	dev := create_tun()
 
-	rt := &http3.RoundTripper{
-		QuicConfig: quic_cfg,
-		EnableDatagrams: true,
-		TLSClientConfig: generateTLSConfig(true),
-	}
+	ctx := context.Background()
+	addr := net.JoinHostPort(hostname, strconv.Itoa(port))
+
+	qconn, err := quic.DialAddr(ctx, addr, generateTLSConfig(true), get_quic_config())
+	if err != nil { log_fatal("Cant connect: %s", err.Error()) }
+
+	rt := &http3.Transport{ EnableDatagrams: true }
+	conn := rt.NewClientConn(qconn)
 
 	reqHdr := http.Header{}
-	reqHdr.Set("capsule-protocol", "?1")
+	reqHdr.Set(http3.CapsuleProtocolHeader, "?1")
 	req := http.Request{
 		Method: http.MethodConnect,
 		Header: reqHdr,
 		Proto: "connect-ip",
 		URL: &url.URL{
-			Host: net.JoinHostPort(hostname, strconv.Itoa(port)),
+			Host: addr,
 			Scheme: "https",
 			Path: MASQUE_PATH,
 		},
@@ -64,33 +68,34 @@ func Client(hostname string, port int) {
 
 	req.SetBasicAuth(cfg.username, cfg.password)
 
-	client := &http.Client{
-		Transport: rt,
-	}
+	// Use the request stream directly, as it gives access to HTTP datagrams
+	str, err := conn.OpenRequestStream(ctx)
+	if err != nil { log_fatal("Cant open request stream: %s", err.Error()) }
 
-	datagrammer, respChan, err := client.Transport.(*http3.RoundTripper).RoundTripWithDatagrams(&req, http3.RoundTripOpt{DontCloseRequestStream: true})
-	if err != nil { log_fatal("Cant connect: %s", err.Error()) }
-	rsp := <-respChan
-	if rsp.Err != nil { log_fatal("Failed to connect: %s", rsp.Err.Error()) }
+	// This waits for the server settings, as required for extended CONNECT
+	err = str.SendRequestHeader(&req)
+	if err != nil { log_fatal("Failed to send request: %s", err.Error()) }
+	if !conn.Settings().EnableDatagrams { log_fatal("Server does not support HTTP datagrams") }
 
-	dump_response(rsp.Resp)
-	if rsp.Resp.StatusCode != http.StatusOK {
-		log_err("Failed HTTP request: %d %s", rsp.Resp.StatusCode, http.StatusText(rsp.Resp.StatusCode))
+	rsp, err := str.ReadResponse()
+	if err != nil { log_fatal("Failed to connect: %s", err.Error()) }
+
+	dump_response(rsp)
+	if rsp.StatusCode != http.StatusOK {
+		log_err("Failed HTTP request: %d %s", rsp.StatusCode, http.StatusText(rsp.StatusCode))
+		qconn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		return
 	}
 
-	str := rsp.Resp.Body.(http3.HTTPStreamer).HTTPStream()
-	qconn := rsp.Resp.Body.(http3.Hijacker).StreamCreator()
-
 	wg.Add(1)
-	go setup_tunnel(str, dev, datagrammer, qconn.LocalAddr().(*net.UDPAddr).Port)
+	go setup_tunnel(str, dev, qconn.LocalAddr().(*net.UDPAddr).Port)
 
 	<-cfg.done
-	rt.Close()
+	qconn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	dev.Close()
 }
 
-func setup_tunnel(str http3.Stream, local http3.Datagrammer, remote http3.Datagrammer, port int) {
+func setup_tunnel(str *http3.RequestStream, local Datagrammer, port int) {
 	defer wg.Done()
 	log_info("Setting up VPN tunnel over stream %d from port %d", str.StreamID(), port)
 	var request_id = 1
@@ -102,16 +107,16 @@ func setup_tunnel(str http3.Stream, local http3.Datagrammer, remote http3.Datagr
 	if err != nil { panic(err) }
 	str.Write(buf.Bytes())
 
-	str_reader := quicvarint.NewReader(str)
+	parser := http3.NewCapsuleParser(str)
 	for {
-		capsule, err := parse_ip_capsule(str_reader)
+		capsule, err := parse_ip_capsule(parser)
 		if err != nil { break }
 		if capsule == nil { continue }
 
 		switch capsule.typ {
 		case ADDRESS_ASSIGN:
 			AddConnection(local, capsule.address.Addr(), "")
-			conn = AddConnection(remote, DEFAULT_IP, "")
+			conn = AddConnection(str, DEFAULT_IP, "")
 			conn.port = port
 			setup_ip(capsule.address)
 

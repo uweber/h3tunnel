@@ -147,13 +147,15 @@ func parse_address_range(r io.Reader) (netip.Prefix, uint8, error) {
 	return prefix, proto, err
 }
 
-func parse_ip_capsule(r quicvarint.Reader) (*capsule, error) {
-	capsule_type, ior, err := http3.ParseCapsule(r)
+func parse_ip_capsule(parser *http3.CapsuleParser) (*capsule, error) {
+	capsule_type, ior, err := parser.Next()
 	if err != nil { return nil, err }
 
+	// the parser requires each capsule to be fully consumed
 	val, err := io.ReadAll(ior)
+	if err != nil { return nil, err }
 	log_debug("Parsing HTTP capsule with type %d and len %d", capsule_type, len(val))
-	r = bytes.NewReader(val)
+	r := bytes.NewReader(val)
 
 	switch capsule_type {
 	case DATAGRAM:
